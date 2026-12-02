@@ -103,7 +103,15 @@ COPY --from=build /usr/src/habitica/website/client/dist /var/www
 
 ENV BACKEND_SERVER=server:3000
 
-RUN echo -e ":80 {\n\
+# Trust X-Forwarded-* from a reverse proxy in front (e.g. Nginx doing TLS on the host);
+# otherwise Caddy sends X-Forwarded-Proto: http and the server's forceSSL redirects forever
+RUN echo -e "{\n\
+	servers {\n\
+		trusted_proxies static private_ranges\n\
+	}\n\
+}\n\
+\n\
+:80 {\n\
 	@backend not {\n\
 		path /static/audio/\n\
 		path /static/css/\n\
