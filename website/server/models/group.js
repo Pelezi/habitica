@@ -207,11 +207,15 @@ schema.pre('deleteOne', { document: true }, async function preRemoveGroup (next,
   next();
   try {
     await this.removeGroupInvitations();
-    await payOutDeletedTeam(this);
     done();
   } catch (err) {
     done(err);
   }
+});
+
+// Must finish while the Team still exists: it reads the Shared Balance from the database
+schema.pre('deleteOne', { document: true }, async function payOutSharedBalance () {
+  await payOutDeletedTeam(this._id);
 });
 
 // return clean updates for each user in a party without resetting their progress

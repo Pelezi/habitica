@@ -4,6 +4,7 @@ import { model as Group } from '../../../../website/server/models/group';
 import {
   syncSharedBalance,
   reviveWithSharedBalance,
+  forgetDeletedMember,
 } from '../../../../website/server/libs/sharedBalance';
 import {
   reset as resetUser,
@@ -143,6 +144,44 @@ describe('Shared Balance', () => {
       expect(youAlone.stats.gp).to.equal(210);
     });
 
+    it('counts quest Gold once when the app sends parallel requests', async () => {
+      await User.updateOne({ _id: wife._id }, { $inc: { 'stats.gp': 30 } }).exec();
+
+      const [first, second] = await Promise.all([
+        User.findById(wife._id).exec(),
+        User.findById(wife._id).exec(),
+      ]);
+      await Promise.all([syncSharedBalance(first), syncSharedBalance(second)]);
+
+      const youLoaded = await load(you);
+      expect(youLoaded.stats.gp).to.equal(450);
+    });
+
+    it('gives a leaving member their Share once when the app sends parallel requests', async () => {
+      await User.updateOne({ _id: wife._id }, { $pull: { guilds: team._id } }).exec();
+
+      const [first, second] = await Promise.all([
+        User.findById(wife._id).exec(),
+        User.findById(wife._id).exec(),
+      ]);
+      await Promise.all([syncSharedBalance(first), syncSharedBalance(second)]);
+
+      const wifeLoaded = await load(wife);
+      const youLoaded = await load(you);
+      expect(wifeLoaded.stats.gp).to.equal(210);
+      expect(youLoaded.stats.gp).to.equal(210);
+    });
+
+    it('stops counting a deleted account as a member, keeping its Share in the Team', async () => {
+      await User.updateOne({ _id: wife._id }, { $pull: { guilds: team._id } }).exec();
+      await forgetDeletedMember(wife._id);
+
+      const youLoaded = await load(you);
+      youLoaded.stats.hp = 0;
+      reviveWithSharedBalance(youLoaded, { language: 'en' });
+      expect(youLoaded.stats.gp).to.equal(0); // the only member left loses everything
+    });
+
     it('costs a member who dies their Share of the Gold, not the Gems', async () => {
       const youLoaded = await load(you);
       youLoaded.stats.hp = 0;
@@ -196,6 +235,17 @@ describe('Shared Balance', () => {
     await wifeLoaded.save();
     const youLoaded = await load(you);
     expect(youLoaded.stats.gp).to.equal(430);
+  });
+
+  it('loads a route that asks for a part of stats, like stats.class', async () => {
+    const player = await createPlayer({ gp: 5 });
+    const authWithHeaders = authWithHeadersFactory({ userFieldsToInclude: ['items', 'stats.class'] });
+    const req = generateReq({ headers: { 'x-api-user': player._id, 'x-api-key': player.apiToken } });
+    const res = { locals: {}, t: key => key };
+    await new Promise((resolve, reject) => {
+      authWithHeaders(req, res, err => (err ? reject(err) : resolve()));
+    });
+    expect(res.locals.user.stats.class).to.equal('warrior');
   });
 
   it('still costs a player outside a Team all their Gold on death', async () => {

@@ -55,8 +55,14 @@ function getUserFields (options, req) {
   }
 
   if (included.length > 0) {
-    const sharedBalanceFields = included.some(loadsMoney) ? SHARED_BALANCE_FIELDS : [];
-    return included.concat(USER_FIELDS_ALWAYS_LOADED, sharedBalanceFields).join(' ');
+    // Lean users are never synced, so they don't need the extra fields
+    if (options.leanUser || !included.some(loadsMoney)) {
+      return included.concat(USER_FIELDS_ALWAYS_LOADED).join(' ');
+    }
+    // Drop sub-paths like stats.class: MongoDB rejects them next to their parent
+    const notCovered = included.filter(field => !SHARED_BALANCE_FIELDS
+      .some(sharedField => field === sharedField || field.startsWith(`${sharedField}.`)));
+    return notCovered.concat(USER_FIELDS_ALWAYS_LOADED, SHARED_BALANCE_FIELDS).join(' ');
   }
   return '';
 }

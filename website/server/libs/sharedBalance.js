@@ -45,7 +45,8 @@ async function findTeam (user) {
 }
 
 // Joining adds the member's own money; a member already in moves in only what their
-// copy changed by outside of a save since the last sync (e.g. quest Gold)
+// copy changed by outside of a save since the last sync (e.g. quest Gold).
+// Returns null when the Team is gone.
 async function joinOrRefresh (teamId, userId, own, outside) {
   const joined = await Group().findOneAndUpdate(
     { _id: teamId, 'sharedBalance.memberIds': { $ne: userId } },
@@ -64,11 +65,11 @@ async function joinOrRefresh (teamId, userId, own, outside) {
     { new: true },
   ).select('sharedBalance').lean()
     .exec();
-  return team.sharedBalance;
+  return team ? team.sharedBalance : null;
 }
 
 // The member left the Team (or its plan ended): they take their Share with them.
-// Returns null when the Team no longer counts them, so they keep their own copy.
+// Returns null when the Team no longer counts them.
 async function takeShare (teamId, userId, outside) {
   const team = await Group().findOne({ _id: teamId, 'sharedBalance.memberIds': userId })
     .select('sharedBalance').lean()
@@ -94,6 +95,39 @@ function differenceSince (lastSync, own) {
   return { gp: own.gp - lastSync.gp, balance: own.balance - lastSync.balance };
 }
 
+function isNothing (amounts) {
+  return amounts.gp === 0 && amounts.balance === 0;
+}
+
+// Parallel requests load the same sync point. Only the request that moves the user's
+// stored sync point away from lastSync may settle what lies between them; the
+// others see that it was settled already.
+async function claimSyncPoint (userId, lastSync, update) {
+  const result = await User().updateOne({
+    _id: userId,
+    'sharedBalanceSync.teamId': lastSync.teamId,
+    'sharedBalanceSync.gp': lastSync.gp,
+    'sharedBalanceSync.balance': lastSync.balance,
+  }, update).exec();
+  return result.modifiedCount === 1;
+}
+
+async function storedMoney (userId) {
+  const stored = await User().findById(userId).select('stats.gp balance').lean()
+    .exec();
+  return { gp: stored.stats.gp, balance: stored.balance };
+}
+
+// Settles a Team the user has left; returns the money the user now owns
+async function leaveTeam (user, lastSync, own) {
+  const claimed = await claimSyncPoint(user._id, lastSync, { $unset: { sharedBalanceSync: 1 } });
+  // Another request (or the Team's deletion) settled it already
+  if (!claimed) return storedMoney(user._id);
+
+  const share = await takeShare(lastSync.teamId, user._id, differenceSince(lastSync, own));
+  return share || own;
+}
+
 // Copies the Shared Balance into the user's own Gold and Gems, settling a Team the
 // user has left. Called when a request loads the user; the user must have stats.gp,
 // balance, guilds and sharedBalanceSync loaded.
@@ -104,23 +138,30 @@ export async function syncSharedBalance (user) {
 
   const teamId = await findTeam(user);
   const lastSync = user.sharedBalanceSync && user.sharedBalanceSync.teamId
-    ? user.sharedBalanceSync
+    ? user.sharedBalanceSync.toObject()
     : null;
   if (!teamId && !lastSync) return;
 
   let own = { gp: user.stats.gp || 0, balance: user.balance || 0 };
 
   if (lastSync && lastSync.teamId !== teamId) {
-    const share = await takeShare(lastSync.teamId, user._id, differenceSince(lastSync, own));
-    if (share) own = share;
+    own = await leaveTeam(user, lastSync, own);
   }
 
   let synced = null;
   if (teamId) {
-    const outside = lastSync && lastSync.teamId === teamId
+    let outside = lastSync && lastSync.teamId === teamId
       ? differenceSince(lastSync, own)
       : NOTHING;
+    if (!isNothing(outside)) {
+      const claimed = await claimSyncPoint(user._id, lastSync, {
+        $set: { 'sharedBalanceSync.gp': own.gp, 'sharedBalanceSync.balance': own.balance },
+      });
+      if (!claimed) outside = NOTHING;
+    }
     const shared = await joinOrRefresh(teamId, user._id, own, outside);
+    // When the Team was deleted meanwhile, its payout already reached the stored user
+    if (!shared) return;
     synced = { teamId, gp: shared.gp, balance: shared.balance };
     own = { gp: shared.gp, balance: shared.balance };
     user.$locals.sharedBalance = { teamId, memberIds: shared.memberIds };
@@ -132,27 +173,43 @@ export async function syncSharedBalance (user) {
   // Nothing to store: also avoids bumping the user's _v on every request
   if (unchanged) return;
 
-  user.stats.gp = own.gp;
-  user.balance = own.balance;
-  user.sharedBalanceSync = synced || {};
-
   await User().updateOne({ _id: user._id }, synced
     ? { $set: { 'stats.gp': own.gp, balance: own.balance, sharedBalanceSync: synced } }
     : { $set: { 'stats.gp': own.gp, balance: own.balance }, $unset: { sharedBalanceSync: 1 } }).exec();
+
+  // Already stored: the request's own save must not write these again later,
+  // which could undo a payout made in between
+  user.stats.gp = own.gp;
+  user.balance = own.balance;
+  user.sharedBalanceSync = synced || {};
+  ['stats.gp', 'balance', 'sharedBalanceSync'].forEach(path => user.unmarkModified(path));
+  // the updateOne above bumped the stored _v (see the user's pre-updateOne hook)
+  if (user.isSelected('_v') && typeof user._v === 'number') {
+    user._v += 1;
+    user.unmarkModified('_v');
+  }
 }
 
 // A Team is about to be deleted (its last member left): everyone it still counts
 // gets their Share now, because there will be no Team left to settle with later.
-export async function payOutDeletedTeam (team) {
-  const sharedBalance = team.sharedBalance && team.sharedBalance.toObject
-    ? team.sharedBalance.toObject()
-    : team.sharedBalance;
+export async function payOutDeletedTeam (teamId) {
+  const team = await Group().findById(teamId).select('sharedBalance').lean()
+    .exec();
+  const sharedBalance = team && team.sharedBalance;
   if (!sharedBalance || !sharedBalance.memberIds || sharedBalance.memberIds.length === 0) return;
 
   const share = shareOf(sharedBalance);
   await User().updateMany(
-    { _id: { $in: sharedBalance.memberIds }, 'sharedBalanceSync.teamId': team._id },
+    { _id: { $in: sharedBalance.memberIds }, 'sharedBalanceSync.teamId': teamId },
     { $set: { 'stats.gp': share.gp, balance: share.balance }, $unset: { sharedBalanceSync: 1 } },
+  ).exec();
+}
+
+// A deleted account no longer counts as a member; its Share stays with the Team
+export async function forgetDeletedMember (userId) {
+  await Group().updateMany(
+    { 'sharedBalance.memberIds': userId },
+    { $pull: { 'sharedBalance.memberIds': userId } },
   ).exec();
 }
 
