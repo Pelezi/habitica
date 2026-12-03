@@ -11,6 +11,7 @@ import {
 import { model as User, schema as UserSchema } from '../../models/user';
 import { model as NewsPost } from '../../models/newsPost';
 import { stringContainsProfanity, nameContainsNewline } from './validation';
+import { keepSharedGold } from '../sharedBalance';
 
 export async function get (req, res, { isV3 = false }) {
   const { user } = res.locals;
@@ -267,7 +268,9 @@ export async function reset (req, res, { isV3 = false }) {
     ...Tasks.taskIsGroupOrChallengeQuery,
   }).select('_id type challenge group').exec();
 
+  const goldBefore = user.stats.gp;
   const resetRes = common.ops.reset(user, tasks);
+  keepSharedGold(user, goldBefore);
   if (isV3) {
     resetRes[0].user = await resetRes[0].user.toJSONWithInbox();
   }
@@ -309,7 +312,9 @@ export async function rebirth (req, res, { isV3 = false }) {
     ...Tasks.taskIsGroupOrChallengeQuery,
   }).exec();
 
+  const goldBefore = user.stats.gp;
   const rebirthRes = await common.ops.rebirth(user, tasks, req);
+  keepSharedGold(user, goldBefore);
   if (isV3) {
     rebirthRes[0].user = await rebirthRes[0].user.toJSONWithInbox();
   }

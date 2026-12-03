@@ -26,6 +26,7 @@ import {
   NotAuthorized,
 } from '../libs/errors';
 import baseModel from '../libs/baseModel';
+import { payOutDeletedTeam } from '../libs/sharedBalance';
 import { sendTxn as sendTxnEmail } from '../libs/email'; // eslint-disable-line import/no-cycle
 import { sendNotification as sendPushNotification } from '../libs/pushNotifications'; // eslint-disable-line import/no-cycle
 import {
@@ -98,6 +99,13 @@ export const schema = new Schema({
   challengeCount: { $type: Number, default: 0 },
   chatLimitCount: { $type: Number },
   balance: { $type: Number, default: 0 },
+  // Gold and Gems the members of a Team own together (Gems stored like user.balance)
+  // See docs/adr/0001-shared-balance-lives-on-the-team.md
+  sharedBalance: {
+    gp: { $type: Number, default: 0 },
+    balance: { $type: Number, default: 0 },
+    memberIds: [{ $type: String }],
+  },
   logo: String,
   leaderMessage: String,
   quest: {
@@ -157,8 +165,8 @@ export const schema = new Schema({
 });
 
 schema.plugin(baseModel, {
-  noSet: ['_id', 'balance', 'quest', 'memberCount', 'chat', 'bannedWordsAllowed', 'challengeCount', 'tasksOrder', 'purchased', 'managers'],
-  private: ['purchased.plan'],
+  noSet: ['_id', 'balance', 'sharedBalance', 'quest', 'memberCount', 'chat', 'bannedWordsAllowed', 'challengeCount', 'tasksOrder', 'purchased', 'managers'],
+  private: ['purchased.plan', 'sharedBalance'],
   toJSONTransform (plainObj, originalDoc) {
     if (plainObj.purchased) {
       plainObj.purchased.active = originalDoc.hasActiveGroupPlan();
@@ -199,6 +207,7 @@ schema.pre('deleteOne', { document: true }, async function preRemoveGroup (next,
   next();
   try {
     await this.removeGroupInvitations();
+    await payOutDeletedTeam(this);
     done();
   } catch (err) {
     done(err);

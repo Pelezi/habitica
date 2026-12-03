@@ -12,12 +12,19 @@ import {
 import gcpStackdriverTracer from '../libs/gcpTraceAgent';
 import common from '../../common';
 import { getLanguageFromUser } from '../libs/language';
+import { syncSharedBalance } from '../libs/sharedBalance';
 
 const ENFORCE_CLIENT_HEADER = nconf.get('ENFORCE_CLIENT_HEADER') === 'true';
 
 const OFFICIAL_PLATFORMS = ['habitica-web', 'habitica-ios', 'habitica-android'];
 const COMMUNITY_MANAGER_EMAIL = nconf.get('EMAILS_COMMUNITY_MANAGER_EMAIL');
 const USER_FIELDS_ALWAYS_LOADED = ['_id', '_v', 'notifications', 'preferences', 'auth', 'flags', 'permissions'];
+// Loading a user's money also loads what is needed to sync it with their Team
+const SHARED_BALANCE_FIELDS = ['stats', 'balance', 'guilds', 'sharedBalanceSync'];
+
+function loadsMoney (field) {
+  return field === 'stats' || field.startsWith('stats.') || field === 'balance';
+}
 
 function getUserFields (options, req) {
   const excluded = options.userFieldsToExclude || [];
@@ -48,7 +55,8 @@ function getUserFields (options, req) {
   }
 
   if (included.length > 0) {
-    return included.concat(USER_FIELDS_ALWAYS_LOADED).join(' ');
+    const sharedBalanceFields = included.some(loadsMoney) ? SHARED_BALANCE_FIELDS : [];
+    return included.concat(USER_FIELDS_ALWAYS_LOADED, sharedBalanceFields).join(' ');
   }
   return '';
 }
@@ -128,6 +136,7 @@ export function authWithHeaders (options = {}) {
         ) {
           User.updateOne(userQuery, { $set: { 'flags.thirdPartyTools': new Date() } }).exec();
         }
+        if (!leanUser) return syncSharedBalance(user).then(() => next());
         return next();
       })
       .catch(next);
@@ -159,7 +168,7 @@ export function authWithSession (req, res, next) {
       res.locals.user = user;
       stackdriverTraceUserId(user._id);
       user.auth.timestamps.updated = new Date();
-      return next();
+      return syncSharedBalance(user).then(() => next());
     })
     .catch(next);
 }
