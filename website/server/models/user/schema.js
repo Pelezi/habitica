@@ -757,6 +757,16 @@ export const UserSchema = new Schema({
   secret: {
     text: String,
   },
+
+  // While in a Team, stats.gp and balance are a copy of the Team's Shared Balance.
+  // These are the Team and the amounts that copy had when it was last in sync, so
+  // changes made around the document (quest rewards, gifts) can be found later.
+  // See docs/adr/0001-shared-balance-lives-on-the-team.md
+  sharedBalanceSync: {
+    teamId: { $type: String },
+    gp: { $type: Number },
+    balance: { $type: Number },
+  },
 }, {
   skipVersioning: { notifications: true },
   strict: true,

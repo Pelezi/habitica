@@ -25,6 +25,7 @@ import {
 import worker from '../../libs/worker';
 import * as inboxLib from '../../libs/inbox';
 import * as userLib from '../../libs/user';
+import { reviveWithSharedBalance, forgetDeletedMember } from '../../libs/sharedBalance';
 import { model as UserHistory } from '../../models/userHistory';
 
 const TECH_ASSISTANCE_EMAIL = nconf.get('EMAILS_TECH_ASSISTANCE_EMAIL');
@@ -295,6 +296,7 @@ api.deleteUser = {
     const groupsUserIsMemberOf = await Group.getGroups({ user, types, groupFields });
     const groupLeavePromises = groupsUserIsMemberOf.map(group => group.leave(user, 'remove-all'));
     await Promise.all(groupLeavePromises);
+    await forgetDeletedMember(user._id);
     await Tasks.Task.deleteMany({
       userId: user._id,
     }).exec();
@@ -1380,7 +1382,7 @@ api.userRevive = {
   url: '/user/revive',
   async handler (req, res) {
     const { user } = res.locals;
-    const reviveRes = common.ops.revive(user, req);
+    const reviveRes = reviveWithSharedBalance(user, req);
     await user.save();
     res.respond(200, ...reviveRes);
   },

@@ -12,12 +12,19 @@ import {
 import gcpStackdriverTracer from '../libs/gcpTraceAgent';
 import common from '../../common';
 import { getLanguageFromUser } from '../libs/language';
+import { syncSharedBalance } from '../libs/sharedBalance';
 
 const ENFORCE_CLIENT_HEADER = nconf.get('ENFORCE_CLIENT_HEADER') === 'true';
 
 const OFFICIAL_PLATFORMS = ['habitica-web', 'habitica-ios', 'habitica-android'];
 const COMMUNITY_MANAGER_EMAIL = nconf.get('EMAILS_COMMUNITY_MANAGER_EMAIL');
 const USER_FIELDS_ALWAYS_LOADED = ['_id', '_v', 'notifications', 'preferences', 'auth', 'flags', 'permissions'];
+// Loading a user's money also loads what is needed to sync it with their Team
+const SHARED_BALANCE_FIELDS = ['stats', 'balance', 'guilds', 'sharedBalanceSync'];
+
+function loadsMoney (field) {
+  return field === 'stats' || field.startsWith('stats.') || field === 'balance';
+}
 
 function getUserFields (options, req) {
   const excluded = options.userFieldsToExclude || [];
@@ -48,7 +55,14 @@ function getUserFields (options, req) {
   }
 
   if (included.length > 0) {
-    return included.concat(USER_FIELDS_ALWAYS_LOADED).join(' ');
+    // Lean users are never synced, so they don't need the extra fields
+    if (options.leanUser || !included.some(loadsMoney)) {
+      return included.concat(USER_FIELDS_ALWAYS_LOADED).join(' ');
+    }
+    // Drop sub-paths like stats.class: MongoDB rejects them next to their parent
+    const notCovered = included.filter(field => !SHARED_BALANCE_FIELDS
+      .some(sharedField => field === sharedField || field.startsWith(`${sharedField}.`)));
+    return notCovered.concat(USER_FIELDS_ALWAYS_LOADED, SHARED_BALANCE_FIELDS).join(' ');
   }
   return '';
 }
@@ -128,6 +142,7 @@ export function authWithHeaders (options = {}) {
         ) {
           User.updateOne(userQuery, { $set: { 'flags.thirdPartyTools': new Date() } }).exec();
         }
+        if (!leanUser) return syncSharedBalance(user).then(() => next());
         return next();
       })
       .catch(next);
@@ -159,7 +174,7 @@ export function authWithSession (req, res, next) {
       res.locals.user = user;
       stackdriverTraceUserId(user._id);
       user.auth.timestamps.updated = new Date();
-      return next();
+      return syncSharedBalance(user).then(() => next());
     })
     .catch(next);
 }

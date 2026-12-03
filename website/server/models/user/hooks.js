@@ -21,13 +21,17 @@ import {
 import { // eslint-disable-line import/no-cycle
   userActivityWebhook,
 } from '../../libs/webhook';
+import {
+  prepareSharedBalanceChange,
+  applySharedBalanceChange,
+} from '../../libs/sharedBalance';
 import schema from './schema'; // eslint-disable-line import/no-cycle
 
 schema.plugin(baseModel, {
   // noSet is not used as updating uses a whitelist and creating only accepts
   // specific params (password, email, username, ...)
   noSet: [],
-  private: ['auth.local.hashed_password', 'auth.local.passwordHashMethod', 'auth.local.salt', '_cronSignature', '_ABtests', 'secret', 'profile.flags'],
+  private: ['auth.local.hashed_password', 'auth.local.passwordHashMethod', 'auth.local.salt', '_cronSignature', '_ABtests', 'secret', 'profile.flags', 'sharedBalanceSync'],
   toJSONTransform: function userToJSON (plainObj, originalDoc) {
     plainObj._tmp = originalDoc._tmp; // be sure to send down drop notifs
 
@@ -419,6 +423,9 @@ schema.pre('save', true, async function preSaveUser (next, done) {
   if (this.isNew) {
     await _setUpNewUser(this);
   }
+
+  // Must come after Gold is capped and floored above
+  prepareSharedBalanceChange(this);
   done();
 });
 
@@ -427,6 +434,10 @@ schema.pre('updateOne', function preUpdateUser () {
 });
 schema.pre('updateMany', function preUpdateUser () {
   this.updateMany({}, { $inc: { _v: 1 } });
+});
+
+schema.post('save', async function postSaveSharedBalance () {
+  await applySharedBalanceChange(this);
 });
 
 schema.post('save', function postSaveUser () {
